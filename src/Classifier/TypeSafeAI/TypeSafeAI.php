@@ -219,14 +219,28 @@ class TypeSafeAI implements ClassifierInterface
         return new ClassificationUsage(
             inputTokens: $this->parseTokens($usage['input_tokens'] ?? null),
             outputTokens: $this->parseTokens($usage['output_tokens'] ?? null),
-            cachedInputTokens: $this->parseTokens($usage['cached_input_tokens'] ?? null),
-            reasoningTokens: $this->parseTokens($usage['reasoning_tokens'] ?? null),
+            cachedInputTokens: $this->parseTokens(
+                $usage['cached_input_tokens'] ?? $this->usageDetail($usage, 'input_tokens_details', 'cached_tokens'),
+            ),
+            reasoningTokens: $this->parseTokens(
+                $usage['reasoning_tokens'] ?? $this->usageDetail($usage, 'output_tokens_details', 'reasoning_tokens'),
+            ),
             cacheWriteTokens: $this->parseTokens($usage['cache_write_tokens'] ?? null),
             inputCost: $inputCost,
             outputCost: $outputCost,
             totalCost: $totalCost,
             currency: $currency,
         );
+    }
+
+    /**
+     * @param array<string, mixed> $usage
+     */
+    protected function usageDetail(array $usage, string $group, string $key): mixed
+    {
+        $details = $usage[$group] ?? null;
+
+        return is_array($details) ? ($details[$key] ?? null) : null;
     }
 
     protected function parseTokens(mixed $value): int

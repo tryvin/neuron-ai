@@ -386,6 +386,77 @@ class TypeSafeAITest extends TestCase
         self::assertSame('USD', $usage->currency);
     }
 
+    public function test_nested_usage_details_fill_cached_and_reasoning_tokens(): void
+    {
+        $body = json_encode([
+            'answers' => ['refund' => ['type' => 'noul', 'noul' => 0.92]],
+            'usage' => [
+                'input_tokens' => 475,
+                'output_tokens' => 74,
+                'cost' => 0.00001995,
+                'input_tokens_details' => ['cached_tokens' => 100],
+                'output_tokens_details' => ['reasoning_tokens' => 12],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $usage = $this->classifier($body)
+            ->classify(new ClassificationRequest('Input', ['refund' => new Boolean('Refund?')]))
+            ->getUsage();
+
+        self::assertInstanceOf(ClassificationUsage::class, $usage);
+        self::assertSame(475, $usage->inputTokens);
+        self::assertSame(74, $usage->outputTokens);
+        self::assertSame(100, $usage->cachedInputTokens);
+        self::assertSame(12, $usage->reasoningTokens);
+        self::assertSame('0.00001995', $usage->totalCost);
+        self::assertSame('USD', $usage->currency);
+        self::assertSame(549, $usage->getTotal());
+    }
+
+    public function test_flat_usage_fields_take_precedence_over_nested_details(): void
+    {
+        $body = json_encode([
+            'answers' => ['refund' => ['type' => 'noul', 'noul' => 0.92]],
+            'usage' => [
+                'input_tokens' => 120,
+                'output_tokens' => 8,
+                'cached_input_tokens' => 20,
+                'reasoning_tokens' => 3,
+                'input_tokens_details' => ['cached_tokens' => 99],
+                'output_tokens_details' => ['reasoning_tokens' => 77],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $usage = $this->classifier($body)
+            ->classify(new ClassificationRequest('Input', ['refund' => new Boolean('Refund?')]))
+            ->getUsage();
+
+        self::assertInstanceOf(ClassificationUsage::class, $usage);
+        self::assertSame(20, $usage->cachedInputTokens);
+        self::assertSame(3, $usage->reasoningTokens);
+    }
+
+    public function test_malformed_nested_usage_details_are_ignored(): void
+    {
+        $body = json_encode([
+            'answers' => ['check' => ['type' => 'noul', 'noul' => 0.75]],
+            'usage' => [
+                'input_tokens' => 10,
+                'output_tokens' => 2,
+                'input_tokens_details' => 'unavailable',
+                'output_tokens_details' => ['reasoning_tokens' => 'not-a-number'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $usage = $this->classifier($body)
+            ->classify(new ClassificationRequest('Input', ['check' => new Boolean('True?')]))
+            ->getUsage();
+
+        self::assertInstanceOf(ClassificationUsage::class, $usage);
+        self::assertSame(0, $usage->cachedInputTokens);
+        self::assertSame(0, $usage->reasoningTokens);
+    }
+
     #[DataProvider('tiny_costs')]
     public function test_small_float_costs_are_expanded_to_decimal_strings(float $cost, string $expected): void
     {

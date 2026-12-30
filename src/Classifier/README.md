@@ -80,7 +80,7 @@ Choice winners and expected scores are derived from the returned probabilities u
 
 ## Usage metadata
 
-When the response carries usage, `$result->getUsage()` (or the readonly `$result->usage`) returns an immutable `ClassificationUsage`; otherwise it is `null`. Token counts are integers and costs are decimal strings to preserve precision.
+When the response carries usage, `$result->getUsage()` (or the readonly `$result->usage`) returns an immutable `ClassificationUsage`; otherwise it is `null`. Token counts are integers and costs are decimal strings to preserve precision. OpenRouter-style `usage.input_tokens_details.cached_tokens` and `usage.output_tokens_details.reasoning_tokens` are used when the flat `cached_input_tokens` / `reasoning_tokens` fields are absent.
 
 ```php
 $result = $classifier->classify($request);
