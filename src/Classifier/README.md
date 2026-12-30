@@ -78,6 +78,22 @@ The provider checks TypeSafe's limits of 255 Choice options and 10 Score levels 
 
 Choice winners and expected scores are derived from the returned probabilities using Neuron's shared semantics, including deterministic tie-breaking. The API's confidence statistic is not substituted for probability.
 
+## Usage metadata
+
+When the response carries usage, `$result->getUsage()` (or the readonly `$result->usage`) returns an immutable `ClassificationUsage`; otherwise it is `null`. Token counts are integers and costs are decimal strings to preserve precision.
+
+```php
+$result = $classifier->classify($request);
+$usage = $result->getUsage();
+
+if ($usage !== null) {
+    $usage->getTotal();        // inputTokens + outputTokens
+    $usage->totalCost;         // e.g. "0.0002", or null
+    $usage->currency;          // e.g. "USD", or null
+    $usage->jsonSerialize();   // snake_case keys, unset costs omitted
+}
+```
+
 ## Testing applications
 
 Use `NeuronAI\Testing\FakeClassifier` wherever your application expects `ClassifierInterface`. Supply a list of answer maps, one per call. Choice and Score answers are complete probability distributions; Boolean answers are numeric probabilities.

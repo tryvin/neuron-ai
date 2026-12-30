@@ -12,6 +12,7 @@ use NeuronAI\Classifier\Choice;
 use NeuronAI\Classifier\ChoiceResult;
 use NeuronAI\Classifier\ClassificationRequest;
 use NeuronAI\Classifier\ClassificationResult;
+use NeuronAI\Classifier\ClassificationUsage;
 use NeuronAI\Classifier\ClassifierInterface;
 use NeuronAI\Classifier\Score;
 use NeuronAI\Classifier\ScoreResult;
@@ -26,10 +27,25 @@ use NeuronAI\HttpClient\HttpRequest;
 use function array_diff_key;
 use function count;
 use function is_array;
+use function is_finite;
 use function is_float;
 use function is_int;
+use function is_numeric;
+use function is_string;
 use function json_decode;
 use function json_encode;
+use function ltrim;
+use function max;
+use function preg_split;
+use function rtrim;
+use function str_contains;
+use function str_repeat;
+use function str_replace;
+use function str_starts_with;
+use function strlen;
+use function stripos;
+use function strpos;
+use function substr;
 use function trim;
 
 use const JSON_THROW_ON_ERROR;
@@ -106,7 +122,9 @@ class TypeSafeAI implements ClassifierInterface
             $answers[$id] = $this->mapAnswer($id, $question, $data['answers'][$id]);
         }
 
-        return new ClassificationResult($request, $answers);
+        $usage = $this->parseUsage($data['usage'] ?? null, $data['currency'] ?? null);
+
+        return new ClassificationResult($request, $answers, $usage);
     }
 
     /**
@@ -179,5 +197,107 @@ class TypeSafeAI implements ClassifierInterface
             $question instanceof Score => 'score',
             $question instanceof Boolean => 'noul',
         };
+    }
+
+    protected function parseUsage(mixed $usage, mixed $payloadCurrency = null): ?ClassificationUsage
+    {
+        if (!is_array($usage) || $usage === []) {
+            return null;
+        }
+
+        $inputCost = $this->parseCost($usage['input_cost'] ?? null);
+        $outputCost = $this->parseCost($usage['output_cost'] ?? null);
+        $totalCost = $this->parseCost($usage['cost'] ?? $usage['total_cost'] ?? null);
+
+        $currency = $usage['currency'] ?? $payloadCurrency;
+        $currency = is_string($currency) && trim($currency) !== '' ? trim($currency) : null;
+
+        if ($currency === null && ($inputCost !== null || $outputCost !== null || $totalCost !== null)) {
+            $currency = 'USD';
+        }
+
+        return new ClassificationUsage(
+            inputTokens: $this->parseTokens($usage['input_tokens'] ?? null),
+            outputTokens: $this->parseTokens($usage['output_tokens'] ?? null),
+            cachedInputTokens: $this->parseTokens($usage['cached_input_tokens'] ?? null),
+            reasoningTokens: $this->parseTokens($usage['reasoning_tokens'] ?? null),
+            cacheWriteTokens: $this->parseTokens($usage['cache_write_tokens'] ?? null),
+            inputCost: $inputCost,
+            outputCost: $outputCost,
+            totalCost: $totalCost,
+            currency: $currency,
+        );
+    }
+
+    protected function parseTokens(mixed $value): int
+    {
+        if (is_int($value)) {
+            return max(0, $value);
+        }
+
+        if (is_float($value) && is_finite($value)) {
+            return max(0, (int) $value);
+        }
+
+        if (is_string($value) && is_numeric($value) && is_finite((float) $value)) {
+            return max(0, (int) $value);
+        }
+
+        return 0;
+    }
+
+    protected function parseCost(mixed $value): ?string
+    {
+        if (is_int($value)) {
+            return (string) $value;
+        }
+
+        if (is_float($value) && is_finite($value)) {
+            $encoded = json_encode($value);
+
+            return is_string($encoded) ? $this->decimalString($encoded) : null;
+        }
+
+        if (is_string($value)) {
+            $trimmed = trim($value);
+
+            if ($trimmed !== '' && is_numeric($trimmed) && is_finite((float) $trimmed)) {
+                return $this->decimalString($trimmed);
+            }
+        }
+
+        return null;
+    }
+
+    protected function decimalString(string $value): string
+    {
+        if (stripos($value, 'e') === false) {
+            return $value;
+        }
+
+        $parts = preg_split('/[eE]/', $value);
+
+        if ($parts === false || count($parts) !== 2) {
+            return $value;
+        }
+
+        $mantissa = $parts[0];
+        $exponent = (int) $parts[1];
+        $sign = str_starts_with($mantissa, '-') ? '-' : '';
+        $digits = str_replace('.', '', ltrim($mantissa, '+-'));
+        $dot = strpos($mantissa, '.');
+        $point = ($dot === false ? strlen($digits) : $dot) + $exponent;
+
+        $decimal = match (true) {
+            $point <= 0 => '0.'.str_repeat('0', -$point).$digits,
+            $point >= strlen($digits) => $digits.str_repeat('0', $point - strlen($digits)),
+            default => substr($digits, 0, $point).'.'.substr($digits, $point),
+        };
+
+        if (str_contains($decimal, '.')) {
+            $decimal = rtrim(rtrim($decimal, '0'), '.');
+        }
+
+        return $sign.$decimal;
     }
 }

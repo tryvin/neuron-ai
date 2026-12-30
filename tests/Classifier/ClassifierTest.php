@@ -11,6 +11,7 @@ use NeuronAI\Classifier\Choice;
 use NeuronAI\Classifier\ChoiceResult;
 use NeuronAI\Classifier\ClassificationRequest;
 use NeuronAI\Classifier\ClassificationResult;
+use NeuronAI\Classifier\ClassificationUsage;
 use NeuronAI\Classifier\ProbabilityDistribution;
 use NeuronAI\Classifier\Score;
 use NeuronAI\Classifier\ScoreResult;
@@ -50,6 +51,30 @@ class ClassifierTest extends TestCase
         self::assertEqualsWithDelta(1.5, $result->score('severity')->score, 1e-12);
         self::assertSame(0.2, $result->boolean('refund')->probability);
         self::assertSame($department, $answers['department']->definition);
+    }
+
+    public function test_result_exposes_optional_usage(): void
+    {
+        $request = new ClassificationRequest('Input', ['check' => new Boolean('True?')]);
+        $answer = new BooleanResult($request->questions['check'], 0.7);
+        $usage = new ClassificationUsage(inputTokens: 120, outputTokens: 8, totalCost: '0.0002', currency: 'USD');
+
+        $result = new ClassificationResult($request, ['check' => $answer], $usage);
+
+        self::assertSame($usage, $result->usage);
+        self::assertSame($usage, $result->getUsage());
+        self::assertSame(128, $result->usage->getTotal());
+    }
+
+    public function test_result_usage_defaults_to_null(): void
+    {
+        $request = new ClassificationRequest('Input', ['check' => new Boolean('True?')]);
+        $answer = new BooleanResult($request->questions['check'], 0.7);
+
+        $result = new ClassificationResult($request, ['check' => $answer]);
+
+        self::assertNull($result->usage);
+        self::assertNull($result->getUsage());
     }
 
     public function test_choice_ties_follow_definition_order(): void

@@ -18,6 +18,7 @@ class ClassificationResult
     public function __construct(
         ClassificationRequest $request,
         public readonly array $answers,
+        public readonly ?ClassificationUsage $usage = null,
     ) {
         if (count($answers) !== count($request->questions)
             || array_diff_key($request->questions, $answers) !== []) {
@@ -66,6 +67,11 @@ class ClassificationResult
         }
 
         return $answer;
+    }
+
+    public function getUsage(): ?ClassificationUsage
+    {
+        return $this->usage;
     }
 
     protected function answer(string $id): ChoiceResult|ScoreResult|BooleanResult

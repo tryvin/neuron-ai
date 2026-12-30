@@ -14,6 +14,7 @@ use InvalidArgumentException;
 use NeuronAI\Classifier\Boolean;
 use NeuronAI\Classifier\Choice;
 use NeuronAI\Classifier\ClassificationRequest;
+use NeuronAI\Classifier\ClassificationUsage;
 use NeuronAI\Classifier\Score;
 use NeuronAI\Classifier\TypeSafeAI\TypeSafeAI;
 use NeuronAI\Exceptions\HttpException;
@@ -21,8 +22,11 @@ use NeuronAI\Exceptions\ProviderException;
 use NeuronAI\HttpClient\GuzzleHttpClient;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use ReflectionObject;
+use ReflectionProperty;
 
 use function array_fill;
+use function array_map;
 use function file_get_contents;
 use function json_decode;
 use function json_encode;
@@ -54,6 +58,12 @@ class TypeSafeAITest extends TestCase
         self::assertSame([2 => 0.65, 0 => 0.05, 1 => 0.3], $result->score('severity')->distribution->probabilities);
         self::assertSame(0.92, $result->boolean('refund')->probability);
         self::assertSame($questions['refund'], $result->boolean('refund')->definition);
+        self::assertInstanceOf(ClassificationUsage::class, $result->getUsage());
+        self::assertSame(312, $result->usage->inputTokens);
+        self::assertSame(48, $result->usage->outputTokens);
+        self::assertSame(360, $result->getUsage()->getTotal());
+        self::assertNull($result->getUsage()->totalCost);
+        self::assertNull($result->getUsage()->currency);
         self::assertCount(1, $history);
         $sent = $history[0]['request'];
         self::assertSame('POST', $sent->getMethod());
@@ -307,6 +317,187 @@ class TypeSafeAITest extends TestCase
         $this->expectExceptionMessage('Connection failed');
 
         $classifier->classify(new ClassificationRequest('Input', ['check' => new Boolean('True?')]));
+    }
+
+    public function test_parses_full_usage_and_cost_metadata(): void
+    {
+        $body = json_encode([
+            'answers' => ['refund' => ['type' => 'noul', 'noul' => 0.92]],
+            'usage' => [
+                'input_tokens' => 120,
+                'output_tokens' => 8,
+                'cached_input_tokens' => 20,
+                'reasoning_tokens' => 3,
+                'cache_write_tokens' => 4,
+                'cost' => 0.0002,
+                'currency' => 'EUR',
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $usage = $this->classifier($body)
+            ->classify(new ClassificationRequest('Input', ['refund' => new Boolean('Refund?')]))
+            ->getUsage();
+
+        self::assertInstanceOf(ClassificationUsage::class, $usage);
+        self::assertSame(120, $usage->inputTokens);
+        self::assertSame(8, $usage->outputTokens);
+        self::assertSame(20, $usage->cachedInputTokens);
+        self::assertSame(3, $usage->reasoningTokens);
+        self::assertSame(4, $usage->cacheWriteTokens);
+        self::assertNull($usage->inputCost);
+        self::assertNull($usage->outputCost);
+        self::assertSame('0.0002', $usage->totalCost);
+        self::assertSame('EUR', $usage->currency);
+        self::assertSame(128, $usage->getTotal());
+        self::assertSame([
+            'input_tokens' => 120,
+            'output_tokens' => 8,
+            'cached_input_tokens' => 20,
+            'reasoning_tokens' => 3,
+            'cache_write_tokens' => 4,
+            'total_cost' => '0.0002',
+            'currency' => 'EUR',
+        ], $usage->jsonSerialize());
+    }
+
+    public function test_cost_defaults_currency_to_usd_and_preserves_precision(): void
+    {
+        $body = json_encode([
+            'answers' => ['refund' => ['type' => 'noul', 'noul' => 0.92]],
+            'usage' => [
+                'input_tokens' => '314',
+                'output_tokens' => 33,
+                'input_cost' => '0.00020000000000000001',
+                'output_cost' => 0,
+                'cost' => 0.000013188,
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $usage = $this->classifier($body)
+            ->classify(new ClassificationRequest('Input', ['refund' => new Boolean('Refund?')]))
+            ->getUsage();
+
+        self::assertInstanceOf(ClassificationUsage::class, $usage);
+        self::assertSame(314, $usage->inputTokens);
+        self::assertSame(33, $usage->outputTokens);
+        self::assertSame('0.00020000000000000001', $usage->inputCost);
+        self::assertSame('0', $usage->outputCost);
+        self::assertSame('0.000013188', $usage->totalCost);
+        self::assertSame('USD', $usage->currency);
+    }
+
+    #[DataProvider('tiny_costs')]
+    public function test_small_float_costs_are_expanded_to_decimal_strings(float $cost, string $expected): void
+    {
+        $body = json_encode([
+            'answers' => ['refund' => ['type' => 'noul', 'noul' => 0.92]],
+            'usage' => ['input_tokens' => 1, 'output_tokens' => 0, 'cost' => $cost],
+            'currency' => 'USD',
+        ], JSON_THROW_ON_ERROR);
+
+        $usage = $this->classifier($body)
+            ->classify(new ClassificationRequest('Input', ['refund' => new Boolean('Refund?')]))
+            ->getUsage();
+
+        self::assertInstanceOf(ClassificationUsage::class, $usage);
+        self::assertSame($expected, $usage->totalCost);
+        self::assertSame('USD', $usage->currency);
+    }
+
+    public static function tiny_costs(): iterable
+    {
+        yield '1e-5' => [1e-5, '0.00001'];
+        yield '2e-13' => [2.0e-13, '0.0000000000002'];
+        yield 'zero' => [0.0, '0'];
+    }
+
+    #[DataProvider('missing_usage')]
+    public function test_missing_or_empty_usage_yields_null(string $usageJson): void
+    {
+        $body = '{"answers":{"check":{"type":"noul","noul":0.75}}'.$usageJson.'}';
+
+        $result = $this->classifier($body)
+            ->classify(new ClassificationRequest('Input', ['check' => new Boolean('True?')]));
+
+        self::assertSame(0.75, $result->boolean('check')->probability);
+        self::assertNull($result->usage);
+        self::assertNull($result->getUsage());
+    }
+
+    public static function missing_usage(): iterable
+    {
+        yield 'absent' => [''];
+        yield 'null' => [',"usage":null'];
+        yield 'empty object' => [',"usage":{}'];
+        yield 'empty list' => [',"usage":[]'];
+        yield 'scalar' => [',"usage":"unavailable"'];
+        yield 'number' => [',"usage":42'];
+    }
+
+    public function test_malformed_usage_metadata_does_not_fail_classification(): void
+    {
+        $body = json_encode([
+            'answers' => ['check' => ['type' => 'noul', 'noul' => 0.75]],
+            'usage' => [
+                'input_tokens' => 'not-a-number',
+                'output_tokens' => -5,
+                'cached_input_tokens' => 12.9,
+                'reasoning_tokens' => ['unexpected'],
+                'cost' => 'free',
+                'input_cost' => true,
+                'currency' => ['USD'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $result = $this->classifier($body)
+            ->classify(new ClassificationRequest('Input', ['check' => new Boolean('True?')]));
+
+        self::assertSame(0.75, $result->boolean('check')->probability);
+        $usage = $result->getUsage();
+        self::assertInstanceOf(ClassificationUsage::class, $usage);
+        self::assertSame(0, $usage->inputTokens);
+        self::assertSame(0, $usage->outputTokens);
+        self::assertSame(12, $usage->cachedInputTokens);
+        self::assertSame(0, $usage->reasoningTokens);
+        self::assertSame(0, $usage->cacheWriteTokens);
+        self::assertNull($usage->inputCost);
+        self::assertNull($usage->outputCost);
+        self::assertNull($usage->totalCost);
+        self::assertNull($usage->currency);
+    }
+
+    public function test_usage_lives_on_each_result_without_provider_state(): void
+    {
+        $stack = HandlerStack::create(new MockHandler([
+            new Response(200, body: '{"answers":{"check":{"type":"noul","noul":0.2}},"usage":{"input_tokens":10,"output_tokens":1,"cost":0.00000042}}'),
+            new Response(200, body: '{"answers":{"check":{"type":"noul","noul":0.8}},"usage":{"input_tokens":99,"output_tokens":0,"cost":0.000004158}}'),
+        ]));
+        $classifier = new TypeSafeAI('test-key', httpClient: new GuzzleHttpClient(handler: $stack));
+        $request = new ClassificationRequest('Input', ['check' => new Boolean('True?')]);
+
+        $first = $classifier->classify($request);
+        $second = $classifier->classify($request);
+
+        $firstUsage = $first->getUsage();
+        $secondUsage = $second->getUsage();
+
+        self::assertSame(0.2, $first->boolean('check')->probability);
+        self::assertSame(0.8, $second->boolean('check')->probability);
+        self::assertInstanceOf(ClassificationUsage::class, $firstUsage);
+        self::assertInstanceOf(ClassificationUsage::class, $secondUsage);
+        self::assertSame(10, $firstUsage->inputTokens);
+        self::assertSame('0.00000042', $firstUsage->totalCost);
+        self::assertSame('USD', $firstUsage->currency);
+        self::assertSame(99, $secondUsage->inputTokens);
+        self::assertSame('0.000004158', $secondUsage->totalCost);
+        self::assertNotSame($firstUsage, $secondUsage);
+
+        $properties = array_map(
+            static fn (ReflectionProperty $property): string => $property->getName(),
+            (new ReflectionObject($classifier))->getProperties(),
+        );
+        self::assertNotContains('usage', $properties);
+        self::assertNotContains('lastUsage', $properties);
     }
 
     protected function classifier(string $body): TypeSafeAI
